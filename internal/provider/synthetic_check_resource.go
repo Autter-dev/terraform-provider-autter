@@ -253,7 +253,7 @@ func validateCheck(_ context.Context, attrs map[string]attr.Value, diags *diag.D
 		if signIn, ok := attrs["sign_in"].(types.Bool); ok && isSet(signIn) && signIn.ValueBool() {
 			diags.AddAttributeError(path.Root("sign_in"), "sign_in is for journey checks", `Only a journey check signs in. Set kind = "journey", or remove sign_in.`)
 		}
-		if names, ok := configuredTargets(attrs["targets"]); ok && !(len(names) == 1 && names[0] == controlTarget) {
+		if names, ok := configuredTargets(attrs["targets"]); ok && (len(names) != 1 || names[0] != controlTarget) {
 			diags.AddAttributeError(path.Root("targets"), "targets is for journey checks",
 				`Only a journey check runs anywhere but chromium-desktop. Set kind = "journey", or remove targets.`)
 		}
