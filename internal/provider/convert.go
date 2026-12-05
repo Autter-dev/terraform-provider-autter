@@ -49,6 +49,15 @@ func toJSON(ctx context.Context, v attr.Value) (any, bool) {
 			}
 		}
 		return out, true
+	case basetypes.SetValuable:
+		set, _ := value.ToSetValue(ctx)
+		out := []any{}
+		for _, element := range set.Elements() {
+			if j, ok := toJSON(ctx, element); ok {
+				out = append(out, j)
+			}
+		}
+		return out, true
 	case basetypes.MapValuable:
 		m, _ := value.ToMapValue(ctx)
 		out := map[string]any{}
@@ -140,6 +149,31 @@ func fromJSON(raw any, t attr.Type) (attr.Value, error) {
 				return nil, fmt.Errorf("%s", diags)
 			}
 			return list, nil
+		}
+	case basetypes.SetType:
+		switch v := raw.(type) {
+		case nil:
+			return types.SetNull(typ.ElemType), nil
+		case []any:
+			elements := make([]attr.Value, 0, len(v))
+			for i, item := range v {
+				element, err := fromJSON(item, typ.ElemType)
+				if err != nil {
+					return nil, fmt.Errorf("[%d]: %w", i, err)
+				}
+				if element.IsNull() {
+					continue
+				}
+				elements = append(elements, element)
+			}
+			if len(elements) == 0 {
+				return types.SetNull(typ.ElemType), nil
+			}
+			set, diags := types.SetValue(typ.ElemType, elements)
+			if diags.HasError() {
+				return nil, fmt.Errorf("%s", diags)
+			}
+			return set, nil
 		}
 	case basetypes.MapType:
 		switch v := raw.(type) {

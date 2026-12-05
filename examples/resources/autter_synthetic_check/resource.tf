@@ -36,3 +36,16 @@ resource "autter_synthetic_check" "signup" {
   journey_id       = "wj_signup"
   interval_seconds = 3600 # 900, 3600, 21600 or 86400
 }
+
+# A journey check can sign in with the repository's test account and run in more browsers.
+# sign_in needs an owner or admin; an API key is an admin. chromium-desktop must stay in targets.
+resource "autter_synthetic_check" "checkout" {
+  repository_id    = data.autter_repository.web.id
+  name             = "Checkout journey"
+  kind             = "journey"
+  url              = "https://app.example.com"
+  journey_id       = "wj_checkout"
+  interval_seconds = 3600
+  sign_in          = true
+  targets          = ["chromium-desktop", "webkit-desktop", "webkit-mobile"]
+}

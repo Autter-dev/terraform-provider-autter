@@ -48,7 +48,7 @@ paths:
       tags:
         - Alert rules
       summary: List a repository's alert rules
-      description: "Which Runtime issue events (new, regressed, spiking, assigned, resolved) reach Slack, email, in-app or on-call. Reading lists a repository's starting rules the first time. Writing needs the owner or admin role. Oldest first. Scope: api:read."
+      description: "Which Runtime issue events (new, regressed, spiking, assigned, resolved, fix_pr_opened) reach Slack, email, in-app or on-call. Reading lists a repository's starting rules the first time. Writing needs the owner or admin role. Oldest first. Scope: api:read."
       responses:
         "200":
           description: The alert rules.
@@ -107,7 +107,7 @@ paths:
       tags:
         - Alert rules
       summary: Create or update a alert rule by name
-      description: "Idempotent: the body is the whole alert rule, and fields left out take their defaults. Creates the alert rule when none has this name (201), updates the one that has it (200), and writes nothing when it already matches (200). Each write is recorded in the organization's audit log. Which Runtime issue events (new, regressed, spiking, assigned, resolved) reach Slack, email, in-app or on-call. Reading lists a repository's starting rules the first time. Writing needs the owner or admin role. Scope: api:write."
+      description: "Idempotent: the body is the whole alert rule, and fields left out take their defaults. Creates the alert rule when none has this name (201), updates the one that has it (200), and writes nothing when it already matches (200). Each write is recorded in the organization's audit log. Which Runtime issue events (new, regressed, spiking, assigned, resolved, fix_pr_opened) reach Slack, email, in-app or on-call. Reading lists a repository's starting rules the first time. Writing needs the owner or admin role. Scope: api:write."
       requestBody:
         required: true
         content:
@@ -580,6 +580,7 @@ components:
               - spiking
               - assigned
               - resolved
+              - fix_pr_opened
         filters:
           type: object
           properties:
@@ -761,6 +762,7 @@ components:
               - spiking
               - assigned
               - resolved
+              - fix_pr_opened
         filters:
           type: object
           properties:
@@ -991,6 +993,7 @@ components:
                     - spiking
                     - assigned
                     - resolved
+                    - fix_pr_opened
               filters:
                 type: object
                 properties:
@@ -1202,7 +1205,7 @@ components:
       type: object
       properties:
         kind:
-          description: Default http. journey replays a saved journey of the repository (the Journeys tab) in a browser against url, with no AI calls; only signed-out journeys that write nothing can be checked. Fixed once the check exists.
+          description: Default http. journey replays a saved journey of the repository (the Journeys tab) in a browser against url, with no AI calls; journeys that sign up or write data cannot be checked, and a signed-in journey needs sign_in. Fixed once the check exists.
           type: string
           enum:
             - http
@@ -1221,6 +1224,19 @@ components:
             - type: string
               maxLength: 200
             - type: "null"
+        sign_in:
+          description: "Journey checks: sign in with the repository's test account (TEST_EMAIL and TEST_PASSWORD in its environment variables for starting the app) before the journey. The run only reads: a request that would write is stopped and fails the run. Default false. An http check takes only false."
+          type: boolean
+        targets:
+          description: 'Journey checks: where the journey runs. chromium-desktop always runs, first; add webkit-desktop, chromium-mobile or webkit-mobile. A target that fails while chromium-desktop passes opens its own Runtime issue. Default ["chromium-desktop"], the only value an http check takes.'
+          type: array
+          items:
+            type: string
+            enum:
+              - chromium-desktop
+              - webkit-desktop
+              - chromium-mobile
+              - webkit-mobile
         method:
           description: Default GET.
           type: string
@@ -1316,6 +1332,19 @@ components:
             - type: string
             - type: "null"
           description: "Journey checks: the journey replayed; null for http checks."
+        sign_in:
+          type: boolean
+          description: "Journey checks: the run signs in with the repository's test account first. Always false for http checks."
+        targets:
+          type: array
+          items:
+            type: string
+            enum:
+              - chromium-desktop
+              - webkit-desktop
+              - chromium-mobile
+              - webkit-mobile
+          description: Where the check runs, chromium-desktop first.
         method:
           type: string
           enum:
@@ -1402,6 +1431,51 @@ components:
               description: An ISO 8601 timestamp.
             - type: "null"
           description: "Journey checks: when the check first passed against its url. It opens no Runtime issue before that. Null for http checks."
+        blocked_write:
+          anyOf:
+            - type: string
+            - type: "null"
+          description: "Journey checks: the write (method and path) a signed-in run tried and that was stopped. The check does not run again until it is saved."
+        target_state:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties:
+            type: object
+            properties:
+              consecutive_failures:
+                type: integer
+                minimum: -9007199254740991
+                maximum: 9007199254740991
+              firing:
+                type: boolean
+              first_passed_at:
+                anyOf:
+                  - type: string
+                    description: An ISO 8601 timestamp.
+                  - type: "null"
+              last_ok:
+                anyOf:
+                  - type: boolean
+                  - type: "null"
+              last_error:
+                anyOf:
+                  - type: string
+                  - type: "null"
+              last_checked_at:
+                anyOf:
+                  - type: string
+                    description: An ISO 8601 timestamp.
+                  - type: "null"
+            required:
+              - consecutive_failures
+              - firing
+              - first_passed_at
+              - last_ok
+              - last_error
+              - last_checked_at
+            additionalProperties: false
+          description: "Journey checks: the sign-in's state (key sign-in) and each other target's, each with its own failure streak and Runtime issue."
         created_by:
           anyOf:
             - type: string
@@ -1419,6 +1493,8 @@ components:
         - kind
         - url
         - journey_id
+        - sign_in
+        - targets
         - method
         - header_names
         - expected_status
@@ -1440,6 +1516,8 @@ components:
         - firing
         - issue_id
         - first_passed_at
+        - blocked_write
+        - target_state
         - created_by
         - created_at
         - updated_at
@@ -1471,6 +1549,19 @@ components:
                   - type: string
                   - type: "null"
                 description: "Journey checks: the journey replayed; null for http checks."
+              sign_in:
+                type: boolean
+                description: "Journey checks: the run signs in with the repository's test account first. Always false for http checks."
+              targets:
+                type: array
+                items:
+                  type: string
+                  enum:
+                    - chromium-desktop
+                    - webkit-desktop
+                    - chromium-mobile
+                    - webkit-mobile
+                description: Where the check runs, chromium-desktop first.
               method:
                 type: string
                 enum:
@@ -1557,6 +1648,51 @@ components:
                     description: An ISO 8601 timestamp.
                   - type: "null"
                 description: "Journey checks: when the check first passed against its url. It opens no Runtime issue before that. Null for http checks."
+              blocked_write:
+                anyOf:
+                  - type: string
+                  - type: "null"
+                description: "Journey checks: the write (method and path) a signed-in run tried and that was stopped. The check does not run again until it is saved."
+              target_state:
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties:
+                  type: object
+                  properties:
+                    consecutive_failures:
+                      type: integer
+                      minimum: -9007199254740991
+                      maximum: 9007199254740991
+                    firing:
+                      type: boolean
+                    first_passed_at:
+                      anyOf:
+                        - type: string
+                          description: An ISO 8601 timestamp.
+                        - type: "null"
+                    last_ok:
+                      anyOf:
+                        - type: boolean
+                        - type: "null"
+                    last_error:
+                      anyOf:
+                        - type: string
+                        - type: "null"
+                    last_checked_at:
+                      anyOf:
+                        - type: string
+                          description: An ISO 8601 timestamp.
+                        - type: "null"
+                  required:
+                    - consecutive_failures
+                    - firing
+                    - first_passed_at
+                    - last_ok
+                    - last_error
+                    - last_checked_at
+                  additionalProperties: false
+                description: "Journey checks: the sign-in's state (key sign-in) and each other target's, each with its own failure streak and Runtime issue."
               created_by:
                 anyOf:
                   - type: string
@@ -1574,6 +1710,8 @@ components:
               - kind
               - url
               - journey_id
+              - sign_in
+              - targets
               - method
               - header_names
               - expected_status
@@ -1595,6 +1733,8 @@ components:
               - firing
               - issue_id
               - first_passed_at
+              - blocked_write
+              - target_state
               - created_by
               - created_at
               - updated_at
