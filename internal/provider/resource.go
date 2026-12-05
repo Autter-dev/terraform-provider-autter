@@ -100,6 +100,10 @@ func unknownOf(t attr.Type) attr.Value {
 		return types.Float64Unknown()
 	case basetypes.ListType:
 		return types.ListUnknown(typ.ElemType)
+	case basetypes.SetType:
+		return types.SetUnknown(typ.ElemType)
+	case basetypes.MapType:
+		return types.MapUnknown(typ.ElemType)
 	}
 	return types.DynamicUnknown()
 }

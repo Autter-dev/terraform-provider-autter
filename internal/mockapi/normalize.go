@@ -27,6 +27,8 @@ var (
 	checkMethods    = []string{"GET", "HEAD"}
 	checkIntervals  = []int64{60, 300, 900, 3600}
 	journeyInterval = []int64{900, 3600, 21600, 86400}
+	// checkTargets are the places a journey check runs, in canonical order; the first is the control.
+	checkTargets = []string{"chromium-desktop", "webkit-desktop", "chromium-mobile", "webkit-mobile"}
 	// httpOnlyFields are refused in a journey check's input; the API stores their defaults.
 	httpOnlyFields  = []string{"method", "headers", "expected_status", "body_contains", "timeout_ms", "latency_threshold_ms"}
 	dashboardRanges = []string{"1h", "6h", "24h", "7d", "30d"}
@@ -269,7 +271,7 @@ func numberOrNil(raw any) any {
 // currentKind is the kind of the check with this name, "" when there is none.
 func normalizeCheck(in map[string]any, currentKind string) (map[string]any, map[string]string, error) {
 	if err := strictKeys(in, "kind", "name", "url", "journey_id", "method", "headers", "expected_status", "body_contains", "timeout_ms", "interval_seconds",
-		"latency_threshold_ms", "failures_to_fire", "service", "environment", "enabled"); err != nil {
+		"latency_threshold_ms", "failures_to_fire", "service", "environment", "enabled", "sign_in", "targets"); err != nil {
 		return nil, nil, err
 	}
 	kind := currentKind
@@ -333,7 +335,11 @@ func normalizeCheck(in map[string]any, currentKind string) (map[string]any, map[
 	if len(headers) > 20 {
 		return nil, nil, fail("At most 20 headers.")
 	}
-	out := map[string]any{"kind": kind, "journey_id": journeyID, "url": u.String(), "method": method, "body_contains": nullableString(in["body_contains"]), "service": nullableString(in["service"])}
+	signIn, targets, err := checkSignInTargets(in, kind)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := map[string]any{"sign_in": signIn, "targets": targets, "kind": kind, "journey_id": journeyID, "url": u.String(), "method": method, "body_contains": nullableString(in["body_contains"]), "service": nullableString(in["service"])}
 	defaultInterval, intervals := int64(300), checkIntervals
 	if kind == "journey" {
 		defaultInterval, intervals = 3600, journeyInterval
@@ -367,6 +373,46 @@ func normalizeCheck(in map[string]any, currentKind string) (map[string]any, map[
 	}
 	out["enabled"] = boolOr(in["enabled"], true)
 	return out, headers, nil
+}
+
+// checkSignInTargets validates sign_in and targets as the API does: an http check takes only the defaults;
+// a journey check's targets are known ones, with the control added when missing and canonical order.
+func checkSignInTargets(in map[string]any, kind string) (bool, []any, error) {
+	signIn := false
+	if raw, ok := in["sign_in"]; ok && raw != nil {
+		b, isBool := raw.(bool)
+		if !isBool {
+			return false, nil, fail("Sign in: true or false.")
+		}
+		if b && kind != "journey" {
+			return false, nil, fail("Sign in: only a journey check signs in.")
+		}
+		signIn = b
+	}
+	picked := map[string]bool{checkTargets[0]: true}
+	if raw, ok := in["targets"]; ok && raw != nil {
+		list, isList := raw.([]any)
+		if !isList {
+			return false, nil, fail("Targets: a list of %s.", strings.Join(checkTargets, ", "))
+		}
+		for _, item := range list {
+			name, _ := item.(string)
+			if !contains(checkTargets, name) {
+				return false, nil, fail("Targets: %q is not a target. Choose from %s.", fmt.Sprint(item), strings.Join(checkTargets, ", "))
+			}
+			picked[name] = true
+		}
+		if kind != "journey" && len(picked) > 1 {
+			return false, nil, fail("Targets: only a journey check runs anywhere but %s.", checkTargets[0])
+		}
+	}
+	out := []any{}
+	for _, name := range checkTargets {
+		if picked[name] {
+			out = append(out, name)
+		}
+	}
+	return signIn, out, nil
 }
 
 func headerNames(headers map[string]string) []any {

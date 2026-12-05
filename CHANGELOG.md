@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+FEATURES:
+
+- **Resource `autter_synthetic_check`**: journey checks take `sign_in` (sign in with the repository's test
+  account first; default `false`) and `targets` (where the journey runs: `chromium-desktop`, `webkit-desktop`,
+  `chromium-mobile`, `webkit-mobile`; default `["chromium-desktop"]`, which must stay in the set). Both are
+  rejected at plan for an http check. New read-only attributes: `blocked_write` and `target_state`.
+
 ## 0.1.0 (November 19, 2026)
 
 The first release.

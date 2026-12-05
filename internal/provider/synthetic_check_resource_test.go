@@ -2,6 +2,7 @@ package provider
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -248,6 +249,59 @@ func TestAccJourneyCheckLifecycle(t *testing.T) {
 				),
 			},
 			{
+				// Sign-in and more targets are sent only when set: the control is written first whatever the
+				// order in the configuration, and the answer matches the plan.
+				PreConfig: mark(s, &before),
+				Config: testConfig(s, journeyConfig(`sign_in = true
+  targets = ["webkit-mobile", "chromium-desktop", "webkit-desktop"]`)),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(journeyAddr, plancheck.ResourceActionUpdate)},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					expectWrites(s, &before, "PUT updated"),
+					resource.TestCheckResourceAttr(journeyAddr, "sign_in", "true"),
+					resource.TestCheckResourceAttr(journeyAddr, "targets.#", "3"),
+					resource.TestCheckTypeSetElemAttr(journeyAddr, "targets.*", "webkit-mobile"),
+					func(*terraform.State) error {
+						stored := s.Get("repo-1", mockapi.SyntheticChecks, "Sign-up")
+						want := []any{"chromium-desktop", "webkit-desktop", "webkit-mobile"}
+						if stored["sign_in"] != true || !reflect.DeepEqual(stored["targets"], want) {
+							return fmt.Errorf("stored sign_in %v targets %v", stored["sign_in"], stored["targets"])
+						}
+						return nil
+					},
+				),
+			},
+			{
+				// Targets changed in the dashboard are drift; applying restores them.
+				PreConfig: func() {
+					s.Edit("repo-1", mockapi.SyntheticChecks, "Sign-up", func(f map[string]any) {
+						f["targets"] = []any{"chromium-desktop", "chromium-mobile"}
+					})
+					mark(s, &before)()
+				},
+				Config: testConfig(s, journeyConfig(`sign_in = true
+  targets = ["webkit-mobile", "chromium-desktop", "webkit-desktop"]`)),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(journeyAddr, plancheck.ResourceActionUpdate)},
+				},
+				Check: expectWrites(s, &before, "PUT updated"),
+			},
+			{
+				// Back to the defaults: neither is sent, and the API's answer is the default again.
+				PreConfig: mark(s, &before),
+				Config:    testConfig(s, journeyConfig("")),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(journeyAddr, plancheck.ResourceActionUpdate)},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					expectWrites(s, &before, "PUT updated"),
+					resource.TestCheckResourceAttr(journeyAddr, "sign_in", "false"),
+					resource.TestCheckResourceAttr(journeyAddr, "targets.#", "1"),
+					resource.TestCheckTypeSetElemAttr(journeyAddr, "targets.*", "chromium-desktop"),
+				),
+			},
+			{
 				// An import block plans no change against the configuration as the export writes it
 				// (the URL as stored; a hand-written URL without the slash would show one update).
 				ResourceName:    journeyAddr,
@@ -321,6 +375,12 @@ resource "autter_synthetic_check" "signup" {
 			},
 			{Config: testConfig(s, httpCheck(`journey_id = "wj_signup"`)), ExpectError: expectError(`journey_id is for journey checks`)},
 			{Config: testConfig(s, httpCheck(`interval_seconds = 86400`)), ExpectError: expectError(`Interval not allowed for this kind`)},
+			{Config: testConfig(s, journeyConfig(`targets = ["webkit-desktop"]`)), ExpectError: expectError(`targets must include chromium-desktop`)},
+			{Config: testConfig(s, journeyConfig(`targets = ["chromium-desktop", "firefox-desktop"]`)), ExpectError: expectError(`firefox-desktop`)},
+			{Config: testConfig(s, httpCheck(`sign_in = true`)), ExpectError: expectError(`sign_in is for journey checks`)},
+			{Config: testConfig(s, httpCheck(`targets = ["chromium-desktop", "webkit-desktop"]`)), ExpectError: expectError(`targets is for journey checks`)},
+			{Config: testConfig(s, httpCheck(`sign_in = false
+  targets = ["chromium-desktop"]`))},
 			{Config: testConfig(s, journeyConfig(`interval_seconds = 86400`))},
 		},
 	})

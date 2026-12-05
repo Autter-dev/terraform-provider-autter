@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -89,6 +90,16 @@ func TestJourneyChecks(t *testing.T) {
 		check["method"] != "GET" || check["first_passed_at"] != nil {
 		t.Errorf("journey check: %v", check)
 	}
+	if check["sign_in"] != false || !reflect.DeepEqual(check["targets"], []any{"chromium-desktop"}) {
+		t.Errorf("defaults: sign_in %v targets %v", check["sign_in"], check["targets"])
+	}
+	// Targets get the control first, in canonical order; a missing control is added.
+	ordered, _, err := c.PutResource(ctx, "repo-1", client.SyntheticChecks, "Sign-up", map[string]any{
+		"kind": "journey", "url": "https://app.example.com", "journey_id": "wj_1", "sign_in": true, "targets": []any{"webkit-mobile", "webkit-desktop"},
+	})
+	if err != nil || ordered["sign_in"] != true || !reflect.DeepEqual(ordered["targets"], []any{"chromium-desktop", "webkit-desktop", "webkit-mobile"}) {
+		t.Errorf("targets: %v %v", ordered, err)
+	}
 	// Without kind, a PUT keeps the check's kind; another kind is refused.
 	if _, _, err := c.PutResource(ctx, "repo-1", client.SyntheticChecks, "Sign-up", map[string]any{"url": "https://app.example.com", "journey_id": "wj_1"}); err != nil {
 		t.Errorf("same kind: %v", err)
@@ -100,10 +111,13 @@ func TestJourneyChecks(t *testing.T) {
 		"no journey":      {"kind": "journey", "url": "https://app.example.com"},
 		"http interval":   {"kind": "journey", "url": "https://app.example.com", "journey_id": "wj_1", "interval_seconds": 60},
 		"journey on http": {"url": "https://example.com", "journey_id": "wj_1"},
+		"unknown target":  {"kind": "journey", "url": "https://app.example.com", "journey_id": "wj_1", "targets": []any{"firefox-desktop"}},
+		"sign in on http": {"url": "https://example.com", "sign_in": true},
+		"targets on http": {"url": "https://example.com", "targets": []any{"chromium-desktop", "webkit-desktop"}},
 	}
 	for what, body := range refused {
 		name := "Sign-up"
-		if what == "journey on http" {
+		if what == "journey on http" || what == "sign in on http" || what == "targets on http" {
 			name = "Plain"
 		}
 		if _, _, err := c.PutResource(ctx, "repo-1", client.SyntheticChecks, name, body); client.ErrorCode(err) != client.CodeInvalidArgument {

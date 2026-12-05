@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"sort"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -17,6 +19,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -36,6 +39,12 @@ var (
 	httpIntervals    = []int64{60, 300, 900, 3600}
 	journeyIntervals = []int64{900, 3600, 21600, 86400}
 )
+
+// checkTargets are the places a journey check runs, in the API's canonical order. The control, chromium-desktop,
+// always runs; the API adds it when a request leaves it out, and the provider asks for it to be written.
+var checkTargets = []string{"chromium-desktop", "webkit-desktop", "chromium-mobile", "webkit-mobile"}
+
+const controlTarget = "chromium-desktop"
 
 // httpOnlyAttributes apply to http checks only. A journey check never sends
 // them, they are null in its state, and the API refuses them.
@@ -72,6 +81,21 @@ func syntheticCheckSpec() *resourceSpec {
 			Optional:    true,
 			Description: "Journey checks: the id of the saved journey to replay. Required when `kind` is `journey`; not allowed otherwise. Only signed-out journeys that write nothing can be checked.",
 			Validators:  []validator.String{stringvalidator.LengthBetween(1, 200)},
+		},
+		"sign_in": schema.BoolAttribute{
+			Optional: true, Computed: true, Default: booldefault.StaticBool(false),
+			Description: "Journey checks: sign in with the repository's test account (`TEST_EMAIL` and `TEST_PASSWORD` in its environment variables for starting the app) before the journey. " +
+				"The run only reads: a request that would write is stopped and fails the run. Default `false`. Only a journey check can set it. " +
+				"Turning it on needs an owner or admin; an API key is an admin.",
+		},
+		"targets": schema.SetAttribute{
+			ElementType: types.StringType,
+			Optional:    true, Computed: true,
+			Default: setdefault.StaticValue(types.SetValueMust(types.StringType, []attr.Value{types.StringValue(controlTarget)})),
+			Description: "Journey checks: where the journey runs. `chromium-desktop` always runs and must be in the set. " +
+				"Add `webkit-desktop`, `chromium-mobile` or `webkit-mobile`. A target that fails while `chromium-desktop` passes opens its own Runtime issue. " +
+				"Default `[\"chromium-desktop\"]`. Only a journey check can run anywhere else.",
+			Validators: []validator.Set{setvalidator.ValueStringsAre(stringvalidator.OneOf(checkTargets...))},
 		},
 		"method": schema.StringAttribute{
 			Optional:      true,
@@ -136,17 +160,30 @@ func syntheticCheckSpec() *resourceSpec {
 			Optional: true, Computed: true, Default: booldefault.StaticBool(true),
 			Description: "Whether the check runs. Default `true`.",
 		},
-		"id":                   idAttribute("synthetic check"),
-		"header_names":         schema.ListAttribute{ElementType: types.StringType, Computed: true, Description: "The names of the stored headers."},
-		"first_passed_at":      computedString("Journey checks: when the check first passed against its url (ISO 8601); it opens no Runtime issue before that. Null for HTTP checks."),
-		"issue_id":             schema.StringAttribute{Computed: true, Description: "The Runtime issue the check opens while it fails.", PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
-		"firing":               schema.BoolAttribute{Computed: true, Description: "The check has failed `failures_to_fire` times in a row and its issue is open. Changes with every run."},
-		"last_ok":              schema.BoolAttribute{Computed: true, Description: "Whether the last run passed. Changes with every run."},
-		"last_status":          schema.Int64Attribute{Computed: true, Description: "The HTTP status of the last run."},
-		"last_duration_ms":     schema.Float64Attribute{Computed: true, Description: "How long the last run took, in milliseconds."},
-		"last_error":           computedString("Why the last run failed."),
-		"last_checked_at":      computedString("When the check last ran (ISO 8601)."),
-		"next_due_at":          computedString("When the check runs next (ISO 8601)."),
+		"id":               idAttribute("synthetic check"),
+		"header_names":     schema.ListAttribute{ElementType: types.StringType, Computed: true, Description: "The names of the stored headers."},
+		"first_passed_at":  computedString("Journey checks: when the check first passed against its url (ISO 8601); it opens no Runtime issue before that. Null for HTTP checks."),
+		"issue_id":         schema.StringAttribute{Computed: true, Description: "The Runtime issue the check opens while it fails.", PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+		"firing":           schema.BoolAttribute{Computed: true, Description: "The check has failed `failures_to_fire` times in a row and its issue is open. Changes with every run."},
+		"last_ok":          schema.BoolAttribute{Computed: true, Description: "Whether the last run passed. Changes with every run."},
+		"last_status":      schema.Int64Attribute{Computed: true, Description: "The HTTP status of the last run."},
+		"last_duration_ms": schema.Float64Attribute{Computed: true, Description: "How long the last run took, in milliseconds."},
+		"last_error":       computedString("Why the last run failed."),
+		"last_checked_at":  computedString("When the check last ran (ISO 8601)."),
+		"next_due_at":      computedString("When the check runs next (ISO 8601)."),
+		"blocked_write":    computedString("Journey checks that sign in: the write (method and path) a run tried and that was stopped. The check does not run again until it is saved. Null otherwise."),
+		"target_state": schema.MapNestedAttribute{
+			Computed:    true,
+			Description: "Journey checks: the sign-in's state (key `sign-in`) and each other target's, each with its own failure streak and Runtime issue. Changes with every run.",
+			NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
+				"consecutive_failures": schema.Int64Attribute{Computed: true, Description: "Failures in a row so far."},
+				"firing":               schema.BoolAttribute{Computed: true, Description: "Its Runtime issue is open."},
+				"first_passed_at":      computedString("When it first passed (ISO 8601); no issue opens before that."),
+				"last_ok":              schema.BoolAttribute{Computed: true, Description: "Whether its last run passed."},
+				"last_error":           computedString("Why its last run failed."),
+				"last_checked_at":      computedString("When it last ran (ISO 8601)."),
+			}},
+		},
 		"consecutive_failures": schema.Int64Attribute{Computed: true, Description: "Failures in a row so far."},
 	}
 	createdAttributes("synthetic check", attrs)
@@ -158,13 +195,28 @@ func syntheticCheckSpec() *resourceSpec {
 				"Synthetic checks must be turned on for the organization (Runtime → Checks).",
 			Attributes: attrs,
 		},
-		fields: []string{"url", "journey_id", "method", "expected_status", "body_contains", "timeout_ms", "interval_seconds", "latency_threshold_ms",
+		fields: []string{"url", "journey_id", "sign_in", "targets", "method", "expected_status", "body_contains", "timeout_ms", "interval_seconds", "latency_threshold_ms",
 			"failures_to_fire", "service", "environment", "enabled"},
 		computed: []string{"id", "header_names", "issue_id", "firing", "last_ok", "last_status", "last_duration_ms", "last_error",
-			"last_checked_at", "next_due_at", "consecutive_failures", "first_passed_at", "created_by", "created_at", "updated_at"},
+			"last_checked_at", "next_due_at", "consecutive_failures", "first_passed_at", "blocked_write", "target_state", "created_by", "created_at", "updated_at"},
 		validate: validateCheck,
+		decode:   decodeCheckField,
 		extras:   checkExtras{},
 	}
+}
+
+// decodeCheckField reads an answer without sign_in or targets (an API from before them) as their defaults.
+func decodeCheckField(field string, value any) any {
+	if value != nil {
+		return value
+	}
+	switch field {
+	case "sign_in":
+		return false
+	case "targets":
+		return []any{controlTarget}
+	}
+	return nil
 }
 
 func validateCheck(_ context.Context, attrs map[string]attr.Value, diags *diag.Diagnostics) {
@@ -194,8 +246,21 @@ func validateCheck(_ context.Context, attrs map[string]attr.Value, diags *diag.D
 					fmt.Sprintf("For a journey check, give only the site's address (%s://%s), without a path, query or fragment: the journey opens its own pages on it.", parsed.Scheme, parsed.Host))
 			}
 		}
-	} else if isSet(attrs["journey_id"]) {
-		diags.AddAttributeError(path.Root("journey_id"), "journey_id is for journey checks", `Only a journey check replays a journey. Set kind = "journey", or remove journey_id.`)
+	} else {
+		if isSet(attrs["journey_id"]) {
+			diags.AddAttributeError(path.Root("journey_id"), "journey_id is for journey checks", `Only a journey check replays a journey. Set kind = "journey", or remove journey_id.`)
+		}
+		if signIn, ok := attrs["sign_in"].(types.Bool); ok && isSet(signIn) && signIn.ValueBool() {
+			diags.AddAttributeError(path.Root("sign_in"), "sign_in is for journey checks", `Only a journey check signs in. Set kind = "journey", or remove sign_in.`)
+		}
+		if names, ok := configuredTargets(attrs["targets"]); ok && (len(names) != 1 || names[0] != controlTarget) {
+			diags.AddAttributeError(path.Root("targets"), "targets is for journey checks",
+				`Only a journey check runs anywhere but chromium-desktop. Set kind = "journey", or remove targets.`)
+		}
+	}
+	if names, ok := configuredTargets(attrs["targets"]); ok && !slices.Contains(names, controlTarget) {
+		diags.AddAttributeError(path.Root("targets"), "targets must include chromium-desktop",
+			`chromium-desktop always runs, so it must be in targets: targets = ["chromium-desktop", ...].`)
 	}
 
 	if interval, ok := attrs["interval_seconds"].(types.Int64); ok && isSet(interval) {
@@ -213,6 +278,21 @@ func validateCheck(_ context.Context, attrs map[string]attr.Value, diags *diag.D
 	if ok && known(method) && !method.IsNull() && method.ValueString() == "HEAD" && isSet(attrs["body_contains"]) {
 		diags.AddAttributeError(path.Root("body_contains"), "body_contains needs GET", "A HEAD request has no body to search. Use method = \"GET\" or remove body_contains.")
 	}
+}
+
+// configuredTargets are the values of a known, set targets attribute (unknown elements are skipped).
+func configuredTargets(v attr.Value) ([]string, bool) {
+	set, ok := v.(types.Set)
+	if !ok || !isSet(set) {
+		return nil, false
+	}
+	var names []string
+	for _, element := range set.Elements() {
+		if s, ok := element.(types.String); ok && known(s) && !s.IsNull() {
+			names = append(names, s.ValueString())
+		}
+	}
+	return names, true
 }
 
 // plannedKind is the kind in the plan: "http" when null, "" when unknown.
@@ -298,11 +378,46 @@ func (checkExtras) addToBody(ctx context.Context, attrs map[string]attr.Value, b
 	if headers, ok := toJSON(ctx, attrs["headers"]); ok {
 		body["headers"] = headers
 	}
+	// sign_in and targets are sent only when they are not their defaults: the API reads absence as the default
+	// (a PUT states the whole check), and an API from before them has a strict input schema.
+	if signIn, ok := body["sign_in"].(bool); ok && !signIn {
+		delete(body, "sign_in")
+	}
+	if names, ok := body["targets"].([]any); ok {
+		sorted := orderedTargets(names)
+		if len(sorted) == 1 && sorted[0] == controlTarget {
+			delete(body, "targets")
+		} else {
+			list := make([]any, len(sorted))
+			for i, name := range sorted {
+				list[i] = name
+			}
+			body["targets"] = list
+		}
+	}
 	// kind is not sent while it is "http": the API has no such field yet and its input schema is strict.
 	kind, _ := toJSON(ctx, attrs["kind"])
 	if k, _ := kind.(string); k != "" && k != "http" {
 		body["kind"] = k
 	}
+}
+
+// orderedTargets sorts target names into the API's canonical order (the control first).
+func orderedTargets(names []any) []string {
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		if s, ok := n.(string); ok {
+			out = append(out, s)
+		}
+	}
+	rank := func(name string) int {
+		if i := slices.Index(checkTargets, name); i >= 0 {
+			return i
+		}
+		return len(checkTargets)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return rank(out[i]) < rank(out[j]) })
+	return out
 }
 
 func answerKind(answer client.Resource) string {
